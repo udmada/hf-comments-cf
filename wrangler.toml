@@ -1,0 +1,31 @@
+compatibility_flags = ["nodejs_compat"]
+compatibility_date = "2026-02-04"
+
+main = "src/index.ts"
+name = "hf-comments-cf"
+
+[ai]
+binding = "AI"
+
+[[kv_namespaces]]
+binding = "SUMMARY_KV"
+id = "45822a2e1bbd4c80b8a5335aa97a53b5"
+
+[placement]
+mode = "smart"
+
+[observability]
+enabled = true
+head_sampling_rate = 1
+
+[observability.logs]
+enabled = true
+head_sampling_rate = 1
+persist = true
+invocation_logs = true
+
+[observability.traces]
+enabled = true
+persist = true
+head_sampling_rate = 1
+
