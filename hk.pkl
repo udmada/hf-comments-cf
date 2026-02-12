@@ -6,7 +6,7 @@ hooks {
     stash = "git"
     steps {
       ["oxfmt"] {
-        check = "mise run pretty"
+        check = "mise run format"
         fix = "pnpm exec oxfmt --write"
       }
       ["oxlint"] {
@@ -25,6 +25,9 @@ hooks {
     steps {
       ["test"] {
         check = "mise run test"
+      }
+      ["coverage"] {
+        check = "mise run test:coverage"
       }
     }
   }

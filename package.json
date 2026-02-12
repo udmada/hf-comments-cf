@@ -1,7 +1,6 @@
 {
   "name": "hf-comments-cf",
   "version": "0.1.0",
-  "private": true,
   "scripts": {
     "cf-typegen": "pnpm exec wrangler types",
     "deploy": "pnpm exec wrangler deploy",
@@ -10,6 +9,7 @@
     "pretty": "pnpm exec oxfmt --check --no-error-on-unmatched-pattern",
     "start": "pnpm exec wrangler dev",
     "test": "pnpm exec oxfmt --check && pnpm exec oxlint --type-aware",
+    "test:coverage": "pnpm exec vitest run --coverage",
     "test:unit": "pnpm exec vitest"
   },
   "devDependencies": {

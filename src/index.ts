@@ -56,14 +56,16 @@ interface ModelEntry {
 
 const DEFAULT_MODEL_ALIAS = "qwen3-30b";
 
-const MODEL_MAP: Readonly<Record<string, keyof AiModels>> = {
+const MODEL_MAP = {
   "qwen3-30b": "@cf/qwen/qwen3-30b-a3b-fp8",
   "llama-4-scout": "@cf/meta/llama-4-scout-17b-16e-instruct",
   "llama-3-8b": "@cf/meta/llama-3-8b-instruct",
   "llama-3.2-3b": "@cf/meta/llama-3.2-3b-instruct",
   "gemma-3-12b": "@cf/google/gemma-3-12b-it",
   "qwen2.5-coder-32b": "@cf/qwen/qwen2.5-coder-32b-instruct",
-} as const;
+} as const satisfies Readonly<Record<string, keyof AiModels>>;
+
+type SupportedModel = (typeof MODEL_MAP)[keyof typeof MODEL_MAP];
 
 const CACHE_TTL_SECONDS = 86400;
 
@@ -91,8 +93,9 @@ const isString = (value: unknown): value is string => typeof value === "string";
 
 const isNumber = (value: unknown): value is number => typeof value === "number";
 
-const isAiModelKey = (value: string): value is keyof AiModels =>
-  value.startsWith("@cf/") || value.startsWith("@hf/");
+const SUPPORTED_MODELS: ReadonlySet<string> = new Set(Object.values(MODEL_MAP));
+
+const isSupportedModel = (value: string): value is SupportedModel => SUPPORTED_MODELS.has(value);
 
 // ─── Pure Functions ───
 
@@ -134,15 +137,16 @@ const buildErrorResponse = (
   return buildJsonResponse(body, status, origin);
 };
 
-const resolveModel = (requestedModel: string | undefined): keyof AiModels => {
+const isModelAlias = (value: string): value is keyof typeof MODEL_MAP => value in MODEL_MAP;
+
+const resolveModel = (requestedModel: string | undefined): SupportedModel => {
   if (requestedModel === undefined || requestedModel === "") {
     return MODEL_MAP[DEFAULT_MODEL_ALIAS];
   }
-  const mapped = MODEL_MAP[requestedModel];
-  if (mapped !== undefined) {
-    return mapped;
+  if (isModelAlias(requestedModel)) {
+    return MODEL_MAP[requestedModel];
   }
-  if (isAiModelKey(requestedModel)) {
+  if (isSupportedModel(requestedModel)) {
     return requestedModel;
   }
   return MODEL_MAP[DEFAULT_MODEL_ALIAS];
@@ -270,20 +274,33 @@ const handleChatCompletions = async (
   // Call Workers AI
   const aiInput = buildAiInput(messages, body);
 
-  let aiResponse: AiTextGenerationOutput;
+  let aiResponse: unknown;
   try {
-    aiResponse = (await env.AI.run(resolvedModel, aiInput)) as AiTextGenerationOutput;
+    aiResponse = await env.AI.run(resolvedModel, aiInput);
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : "Workers AI inference failed";
     return buildErrorResponse(message, 502, origin, "api_error", "model_error");
   }
 
-  const responseContent = isString(aiResponse.response) ? aiResponse.response : "";
-  const usage: UsageTags = aiResponse.usage ?? {
-    prompt_tokens: 0,
-    completion_tokens: 0,
-    total_tokens: 0,
-  };
+  const responseContent =
+    isRecord(aiResponse) && isString(aiResponse["response"])
+      ? aiResponse["response"]
+      : isString(aiResponse)
+        ? aiResponse
+        : "";
+  const defaultUsage: UsageTags = { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 };
+  const rawUsage = isRecord(aiResponse) ? aiResponse["usage"] : undefined;
+  const usage: UsageTags =
+    isRecord(rawUsage) &&
+    isNumber(rawUsage["prompt_tokens"]) &&
+    isNumber(rawUsage["completion_tokens"]) &&
+    isNumber(rawUsage["total_tokens"])
+      ? {
+          prompt_tokens: rawUsage["prompt_tokens"],
+          completion_tokens: rawUsage["completion_tokens"],
+          total_tokens: rawUsage["total_tokens"],
+        }
+      : defaultUsage;
 
   const completionResponse = buildCompletionResponse(responseContent, resolvedModel, usage);
   const responseBody = JSON.stringify(completionResponse);
@@ -348,7 +365,7 @@ export {
   handleOptions,
   hashMessages,
   isAllowedOrigin,
-  isAiModelKey,
+  isSupportedModel,
   isChatMessage,
   isRecord,
   isChatMessageArray,

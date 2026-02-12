@@ -8,12 +8,13 @@ import worker, {
   buildErrorResponse,
   buildJsonResponse,
   buildModelList,
+  handleChatCompletions,
   handleHealth,
   handleListModels,
   handleOptions,
   hashMessages,
   isAllowedOrigin,
-  isAiModelKey,
+  isSupportedModel,
   isChatMessage,
   isChatMessageArray,
   isNumber,
@@ -176,21 +177,25 @@ describe("isNumber", () => {
   });
 });
 
-describe("isAiModelKey", () => {
-  it("returns true for @cf/ prefixed model", () => {
-    expect(isAiModelKey("@cf/qwen/qwen3-30b-a3b-fp8")).toBe(true);
+describe("isSupportedModel", () => {
+  it("returns true for a known text generation model", () => {
+    expect(isSupportedModel("@cf/qwen/qwen3-30b-a3b-fp8")).toBe(true);
   });
 
-  it("returns true for @hf/ prefixed model", () => {
-    expect(isAiModelKey("@hf/thebloke/llama-2-13b-chat-awq")).toBe(true);
+  it("returns true for another known model", () => {
+    expect(isSupportedModel("@cf/meta/llama-3-8b-instruct")).toBe(true);
   });
 
-  it("returns false for unprefixed model", () => {
-    expect(isAiModelKey("qwen3-30b")).toBe(false);
+  it("returns false for unknown model", () => {
+    expect(isSupportedModel("@hf/thebloke/llama-2-13b-chat-awq")).toBe(false);
+  });
+
+  it("returns false for alias string", () => {
+    expect(isSupportedModel("qwen3-30b")).toBe(false);
   });
 
   it("returns false for empty string", () => {
-    expect(isAiModelKey("")).toBe(false);
+    expect(isSupportedModel("")).toBe(false);
   });
 });
 
@@ -263,14 +268,12 @@ describe("resolveModel", () => {
     expect(resolveModel("gemma-3-12b")).toBe("@cf/google/gemma-3-12b-it");
   });
 
-  it("passes through @cf/ prefixed model names", () => {
+  it("passes through known text generation model names", () => {
     expect(resolveModel("@cf/meta/llama-3-8b-instruct")).toBe("@cf/meta/llama-3-8b-instruct");
   });
 
-  it("passes through @hf/ prefixed model names", () => {
-    expect(resolveModel("@hf/thebloke/llama-2-13b-chat-awq")).toBe(
-      "@hf/thebloke/llama-2-13b-chat-awq",
-    );
+  it("returns default for unknown full model name", () => {
+    expect(resolveModel("@hf/thebloke/llama-2-13b-chat-awq")).toBe("@cf/qwen/qwen3-30b-a3b-fp8");
   });
 
   it("returns default for unknown alias", () => {
@@ -666,6 +669,7 @@ interface ChatCompletionResponseBody {
   object: string;
   model: string;
   choices: Array<{ message: { content: string } }>;
+  usage: { prompt_tokens: number; completion_tokens: number; total_tokens: number };
 }
 
 describe("handleChatCompletions with KV cache", () => {
@@ -757,5 +761,138 @@ describe("handleChatCompletions with KV cache", () => {
     expect(response.status).toBe(502);
     const body = await parseJson<ErrorBody>(response);
     expect(body.error.message.length).toBeGreaterThan(0);
+  });
+});
+
+describe("handleChatCompletions with mock AI", () => {
+  const makeRequest = (messages: Array<{ role: string; content: string }>): Request =>
+    new Request("https://example.com/v1/chat/completions", {
+      method: "POST",
+      body: JSON.stringify({ messages }),
+      headers: { "Content-Type": "application/json" },
+    });
+
+  it("returns completion from AI response with response field", async () => {
+    const mockEnv = {
+      ...env,
+      AI: {
+        run: () =>
+          Promise.resolve({
+            response: "hello from AI",
+            usage: { prompt_tokens: 3, completion_tokens: 5, total_tokens: 8 },
+          }),
+      },
+    } as unknown as Env;
+    const ctx = createExecutionContext();
+    const response = await handleChatCompletions(
+      makeRequest([{ role: "user", content: "mock-ai-record-response" }]),
+      mockEnv,
+      ctx,
+      null,
+    );
+    await waitOnExecutionContext(ctx);
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("X-Cache")).toBe("MISS");
+    const body = await parseJson<ChatCompletionResponseBody>(response);
+    expect(body.choices[0].message.content).toBe("hello from AI");
+    expect(body.usage.prompt_tokens).toBe(3);
+    expect(body.usage.completion_tokens).toBe(5);
+    expect(body.usage.total_tokens).toBe(8);
+  });
+
+  it("returns completion when AI returns a plain string", async () => {
+    const mockEnv = {
+      ...env,
+      AI: { run: () => Promise.resolve("plain string response") },
+    } as unknown as Env;
+    const ctx = createExecutionContext();
+    const response = await handleChatCompletions(
+      makeRequest([{ role: "user", content: "mock-ai-string-response" }]),
+      mockEnv,
+      ctx,
+      null,
+    );
+    await waitOnExecutionContext(ctx);
+
+    expect(response.status).toBe(200);
+    const body = await parseJson<ChatCompletionResponseBody>(response);
+    expect(body.choices[0].message.content).toBe("plain string response");
+  });
+
+  it("returns empty content when AI returns unexpected type", async () => {
+    const mockEnv = {
+      ...env,
+      AI: { run: () => Promise.resolve(42) },
+    } as unknown as Env;
+    const ctx = createExecutionContext();
+    const response = await handleChatCompletions(
+      makeRequest([{ role: "user", content: "mock-ai-unexpected-type" }]),
+      mockEnv,
+      ctx,
+      null,
+    );
+    await waitOnExecutionContext(ctx);
+
+    expect(response.status).toBe(200);
+    const body = await parseJson<ChatCompletionResponseBody>(response);
+    expect(body.choices[0].message.content).toBe("");
+  });
+
+  it("uses default usage when AI response has no usage field", async () => {
+    const mockEnv = {
+      ...env,
+      AI: { run: () => Promise.resolve({ response: "no usage" }) },
+    } as unknown as Env;
+    const ctx = createExecutionContext();
+    const response = await handleChatCompletions(
+      makeRequest([{ role: "user", content: "mock-ai-no-usage" }]),
+      mockEnv,
+      ctx,
+      null,
+    );
+    await waitOnExecutionContext(ctx);
+
+    expect(response.status).toBe(200);
+    const body = await parseJson<ChatCompletionResponseBody>(response);
+    expect(body.usage.prompt_tokens).toBe(0);
+    expect(body.usage.completion_tokens).toBe(0);
+    expect(body.usage.total_tokens).toBe(0);
+  });
+
+  it("caches successful AI response in KV", async () => {
+    const messages = [{ role: "user", content: "mock-ai-cache-write-test" }];
+    const mockEnv = {
+      ...env,
+      AI: { run: () => Promise.resolve({ response: "cached result" }) },
+    } as unknown as Env;
+    const ctx = createExecutionContext();
+    await handleChatCompletions(makeRequest(messages), mockEnv, ctx, null);
+    await waitOnExecutionContext(ctx);
+
+    const cacheKey = await hashMessages(messages);
+    const cached = await env.SUMMARY_KV.get(cacheKey);
+    expect(cached).not.toBeNull();
+    const parsed = JSON.parse(cached as string) as Record<string, unknown>;
+    expect((parsed["choices"] as Array<{ message: { content: string } }>)[0].message.content).toBe(
+      "cached result",
+    );
+  });
+
+  it("includes CORS headers on AI response", async () => {
+    const mockEnv = {
+      ...env,
+      AI: { run: () => Promise.resolve({ response: "cors test" }) },
+    } as unknown as Env;
+    const ctx = createExecutionContext();
+    const response = await handleChatCompletions(
+      makeRequest([{ role: "user", content: "mock-ai-cors" }]),
+      mockEnv,
+      ctx,
+      "chrome-extension://abc123",
+    );
+    await waitOnExecutionContext(ctx);
+
+    expect(response.headers.get("Access-Control-Allow-Origin")).toBe("chrome-extension://abc123");
   });
 });
